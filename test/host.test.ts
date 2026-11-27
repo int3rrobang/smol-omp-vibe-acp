@@ -1,5 +1,5 @@
 import { describe, expect, it, mock } from "bun:test";
-import type { Api, Context, Message, Model, Tool, ToolResultMessage } from "@oh-my-pi/pi-ai";
+import type { Api, Message, Model, Tool, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import type { SessionConfigOption, SessionNotification } from "@oh-my-pi/pi-utils/acp";
 import type { McpToolOutput } from "../src/mcp-bridge.ts";
 import type { VibeConnection, VibeScheduler, VibeTimer, VibeTransport, VibeTransportOptions } from "../src/host.ts";
