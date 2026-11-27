@@ -103,7 +103,7 @@ describe("profile & model discovery", () => {
 			unknown
 		>;
 		expect(parsed.active_model).toBe("custom-alias");
-		expect(parsed.enabled_tools).toEqual(["mcp_omp.*", "omp_*"]);
+		expect(parsed.enabled_tools).toEqual(["mcp_omp*.*", "omp_*"]);
 		expect(parsed.disabled_tools).toEqual([]);
 		expect(parsed.mcp_servers).toEqual([]);
 		expect(parsed.enable_mcp).toBe(true);

@@ -309,8 +309,9 @@ export class VibeAcpHost {
 					break;
 				case "fresh": {
 					const toolNames = tools.map(tool => tool.name);
+					const group = `mcp_${this.#transport?.transport.mcpServer?.name ?? "omp"}`;
 					const preamble =
-						system.length > 0 || toolNames.length > 0 ? [systemBlock(system, toolNames)] : [];
+						system.length > 0 || toolNames.length > 0 ? [systemBlock(system, toolNames, group)] : [];
 					const blocks = [...preamble, ...replayPrompt(context.messages)];
 					if (blocks.length === 0) throw new Error("Mistral Vibe has nothing new to send for this request");
 					this.#startTurn(blocks);
@@ -982,11 +983,18 @@ function toMcpOutput(result: ToolResultMessage): McpToolOutput {
 	return result.isError ? { content, isError: true } : { content };
 }
 
-function systemBlock(system: string, toolNames: readonly string[]): ContentBlock {
+/**
+ * Bridge instructions for this session.
+ *
+ * The MCP group is `mcp_<server>` and the server name is per lease, so a process can
+ * host several sessions without their sources colliding; the prompt therefore names
+ * the group this lease registered rather than a fixed `mcp_omp`.
+ */
+function systemBlock(system: string, toolNames: readonly string[], group: string): ContentBlock {
 	const sections: string[] = [];
 	if (toolNames.length > 0) {
-		sections.push(ompPrompt.trim());
-		sections.push(`Available omp tools: ${toolNames.map(name => `mcp_omp.${name}`).join(", ")}`);
+		sections.push(ompPrompt.trim().replaceAll("{{mcpServer}}", group));
+		sections.push(`Available omp tools: ${toolNames.map(name => `${group}.${name}`).join(", ")}`);
 	}
 	if (system.length > 0) sections.push(system);
 	return {

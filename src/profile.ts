@@ -4,7 +4,7 @@
  * When `VIBE_ACP_HOME` is not explicitly set, the extension synthesizes a
  * dedicated `VIBE_HOME` overlay (`~/.omp/vibe-acp-home`) that inherits the
  * user's models, providers, and `.env` from `~/.vibe` while forcing
- * `enabled_tools = ["mcp_omp.*", "omp_*"]` and disabling Vibe's own built-in
+ * `enabled_tools = ["mcp_omp*.*", "omp_*"]` and disabling Vibe's own built-in
  * prompt/connectors/background checks so Vibe goes straight to omp's tools.
  */
 import * as fs from "node:fs/promises";
@@ -217,7 +217,7 @@ export function extractSelectOptions(
  *
  * Explicit `VIBE_ACP_HOME` is honored verbatim (after leading-`~` expansion).
  * Otherwise a managed overlay directory is created/updated from `~/.vibe` with
- * `enabled_tools = ["mcp_omp.*", "omp_*"]`, `disabled_tools = []`,
+ * `enabled_tools = ["mcp_omp*.*", "omp_*"]`, `disabled_tools = []`,
  * `mcp_servers = []`, and background subagent/updater/PR features disabled so
  * Vibe skips built-in tools and goes straight to omp's bridged MCP tools.
  */
@@ -248,7 +248,7 @@ export async function ensureManagedVibeHome(
 	const userConfig = await readTomlRecord(path.join(userHome, "config.toml"));
 	const overlayConfig: Record<string, unknown> = {
 		...userConfig,
-		enabled_tools: ["mcp_omp.*", "omp_*"],
+		enabled_tools: ["mcp_omp*.*", "omp_*"],
 		disabled_tools: [],
 		mcp_servers: [],
 		enable_mcp: true,

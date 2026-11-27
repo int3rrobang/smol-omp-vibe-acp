@@ -113,7 +113,7 @@ function chunk(sessionId: string, text: string): SessionNotification {
 }
 
 describe("VibeDaemonPool", () => {
-	it("gives concurrent leases their own process so no second bridge can withdraw a live session's routes", async () => {
+	it("shares one process between concurrent leases but gives each its own MCP server name", async () => {
 		const fake = createFake();
 		const pool = new VibeDaemonPool({ spawnProcess: fake.spawnProcess, createBridge: fake.createBridge });
 		const updates1: string[] = [];
@@ -122,19 +122,21 @@ describe("VibeDaemonPool", () => {
 			pool.acquire(leaseOptions(n => updates1.push(n.sessionId))),
 			pool.acquire(leaseOptions(n => updates2.push(n.sessionId))),
 		]);
-		// Vibe fingerprints an MCP source on its bridge URL per process, so a second live
-		// bridge in one process invalidates the first session's tool routes.
-		expect(fake.spawns).toHaveLength(2);
+		// One boot serves both lanes, and Vibe fingerprints a source on name+url: distinct
+		// names keep each lease its own entry, so neither can withdraw the other's routes.
+		expect(fake.spawns).toHaveLength(1);
 		expect(fake.bridges).toHaveLength(2);
 		expect(lease1.mcpServer?.url).not.toBe(lease2.mcpServer?.url);
+		expect(lease1.mcpServer?.name).toBe("omp");
+		expect(lease2.mcpServer?.name).toBe("omp2");
 
 		const s1 = await lease1.connection.newSession({ cwd: "/repo", mcpServers: [] });
 		const s2 = await lease2.connection.newSession({ cwd: "/repo", mcpServers: [] });
 		fake.spawns[0]!.emitUpdate(chunk(s1.sessionId, "one"));
-		fake.spawns[1]!.emitUpdate(chunk(s2.sessionId, "two"));
-		// Each lane owns its process, so it only ever sees its own session's traffic.
-		expect(updates1).toEqual([s1.sessionId]);
-		expect(updates2).toEqual([s2.sessionId]);
+		fake.spawns[0]!.emitUpdate(chunk(s2.sessionId, "two"));
+		// Every lease sees every frame; a lane keeps only its own session's traffic.
+		expect(updates1).toEqual([s1.sessionId, s2.sessionId]);
+		expect(updates2).toEqual([s1.sessionId, s2.sessionId]);
 		await pool.shutdownAll();
 	});
 
@@ -150,13 +152,9 @@ describe("VibeDaemonPool", () => {
 		await pool.shutdownAll();
 	});
 
-	it("keeps an opted-in shared process alive while other leases still use it", async () => {
+	it("keeps a shared process alive while other leases still use it", async () => {
 		const fake = createFake();
-		const pool = new VibeDaemonPool({
-			spawnProcess: fake.spawnProcess,
-			createBridge: fake.createBridge,
-			maxLeasesPerProcess: 2,
-		});
+		const pool = new VibeDaemonPool({ spawnProcess: fake.spawnProcess, createBridge: fake.createBridge });
 		const lease1 = await pool.acquire(leaseOptions());
 		const lease2 = await pool.acquire(leaseOptions());
 		const s2 = await lease2.connection.newSession({ cwd: "/repo", mcpServers: [] });
@@ -245,13 +243,9 @@ describe("VibeDaemonPool", () => {
 		await pool.shutdownAll();
 	});
 
-	it("does not condemn an opted-in shared process when one lane aborts while another still runs", async () => {
+	it("does not condemn a shared process when one lane aborts while another still runs", async () => {
 		const fake = createFake();
-		const pool = new VibeDaemonPool({
-			spawnProcess: fake.spawnProcess,
-			createBridge: fake.createBridge,
-			maxLeasesPerProcess: 2,
-		});
+		const pool = new VibeDaemonPool({ spawnProcess: fake.spawnProcess, createBridge: fake.createBridge });
 		const lease1 = await pool.acquire(leaseOptions());
 		const lease2 = await pool.acquire(leaseOptions());
 		const s1 = await lease1.connection.newSession({ cwd: "/repo", mcpServers: [] });

@@ -6,16 +6,15 @@
  * therefore recycled rather than re-booted, so subagents and one-shot calls skip
  * that cost.
  *
- * A process serves one session at a time, because Vibe's MCP source registry is
- * per process and keyed on the bridge identity: `_server_fingerprint` hashes the
- * bridge URL, and registering a second bridge under the same server name bumps the
- * source's authorization-descriptor revision, which withdraws the routes the live
- * session already discovered. The next tool call then fails `mcp_authorization_required`
- * and every call after it fails `mcp_unknown_route` until the session is rebuilt
- * (observed live: a title-fork session on the same process bricked a running turn).
- * Concurrent leases therefore each get their own process; {@link
- * VibeDaemonPoolOptions.maxLeasesPerProcess} can raise that ceiling, at the cost of
- * that failure mode for concurrent sessions on one process.
+ * A process serves several concurrent sessions, so each lease takes its own MCP
+ * server *name* (`omp`, `omp2`, …) as well as its own bridge. Vibe's source
+ * registry is per process and `_server_fingerprint` hashes name/transport/url:
+ * two bridges under one name bump that source's authorization-descriptor revision,
+ * which withdraws the routes the live session already discovered — its next call
+ * fails `mcp_authorization_required` and every later call `mcp_unknown_route`
+ * (observed live: a title-fork on the same process bricked a running turn).
+ * Unique names keep every source its own entry, so sessions share the boot cost
+ * without ever invalidating each other's tools.
  */
 import { $env, $which, logger } from "@oh-my-pi/pi-utils";
 import {
@@ -36,7 +35,7 @@ const DAEMON_IDLE_MS = 10 * 60_000;
  * Sessions mostly wait on the model provider, so the useful ceiling is the fan-out width of a
  * turn (main lane + subagents + their title calls) rather than a CPU limit.
  */
-const DEFAULT_MAX_LEASES_PER_PROCESS = 1;
+const DEFAULT_MAX_LEASES_PER_PROCESS = 8;
 const DEFAULT_MAX_WARM_PROCESSES = 4;
 const GRACEFUL_SHUTDOWN_MS = 1_500;
 const MAX_STDERR_TAIL = 4_096;
@@ -129,9 +128,8 @@ export interface VibeDaemonPoolOptions {
 	/**
 	 * Concurrent leases one process serves before the pool boots another.
 	 *
-	 * Leave at the default: a second bridge in one process invalidates the live
-	 * session's MCP routes (see {@link VibeDaemonPool}). Raise it only for
-	 * sessions that will not call tools concurrently.
+	 * Sharing is safe because each lease registers its MCP bridge under a distinct
+	 * server name; see {@link VibeDaemonPool}.
 	 */
 	maxLeasesPerProcess?: number;
 	/** Ceiling for {@link VibeDaemonPool.prewarm}. */
@@ -171,6 +169,8 @@ class VibeDaemon {
 	#primedSession: string | undefined;
 	/** Stub bridge the priming session is registered against; closed with it at shutdown. */
 	#primeBridge: VibeBridgeHandle | undefined;
+	/** Server names handed out in this process; each lease needs its own MCP source entry. */
+	#serverSeq = 1;
 	#ready = false;
 	#dead = false;
 	readonly ready: Promise<void>;
@@ -258,6 +258,7 @@ class VibeDaemon {
 		}
 		const proc = this.#proc;
 		const initResponse = this.#initResponse;
+		const serverName = this.#nextServerName();
 		const bridge = this.#createBridge(options.tools, options.onCall);
 		const leaseController = new AbortController();
 		const leaseExited = Promise.withResolvers<number>();
@@ -407,7 +408,7 @@ class VibeDaemon {
 			shutdown,
 			mcpServer: {
 				type: "http",
-				name: OMP_MCP_SERVER,
+				name: serverName,
 				url: bridge.url,
 				headers: [{ name: "Authorization", value: `Bearer ${bridge.token}` }],
 			},
@@ -528,13 +529,20 @@ class VibeDaemon {
 		}
 	}
 
+	/** Next unused MCP server name for this process (`omp`, then `omp2`, …). */
+	#nextServerName(): string {
+		const index = this.#serverSeq;
+		this.#serverSeq += 1;
+		return index === 1 ? OMP_MCP_SERVER : `${OMP_MCP_SERVER}${index}`;
+	}
+
 	async #primeSessionFor(proc: VibeDaemonProcess, bridge: VibeBridgeHandle): Promise<string> {
 		const response = await proc.connection.newSession({
 			cwd: process.cwd(),
 			mcpServers: [
 				{
 					type: "http",
-					name: OMP_MCP_SERVER,
+					name: this.#nextServerName(),
 					url: bridge.url,
 					headers: [{ name: "Authorization", value: `Bearer ${bridge.token}` }],
 				},
@@ -824,11 +832,22 @@ async function withDaemonTimeout<T>(operation: Promise<T>, ms: number, message: 
 	}
 }
 
+/**
+ * Whether a Vibe tool name belongs to a bridge this extension registered.
+ *
+ * Each lease gets its own server name (`omp`, `omp2`, …), so the test is a prefix
+ * on the shared base rather than an exact match; a name from any other MCP server
+ * still falls through to rejection.
+ */
 function isBridgedToolName(name: string): boolean {
+	const group = `mcp_${OMP_MCP_SERVER}`;
+	const candidate = name.toLowerCase();
 	return (
 		name.startsWith(`${OMP_MCP_SERVER}_`) ||
-		name.startsWith(`mcp_${OMP_MCP_SERVER}.`) ||
-		name.startsWith(`mcp_${OMP_MCP_SERVER}_`)
+		candidate.startsWith(`${group}.`) ||
+		candidate.startsWith(`${group}_`) ||
+		// `mcp_omp2.read` / `mcp_omp2_read` for the second lease in a process.
+		/^mcp_omp\d+[._]/.test(candidate)
 	);
 }
 

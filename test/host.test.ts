@@ -852,7 +852,7 @@ describe("VibeAcpHost", () => {
 			} as never),
 		).toEqual({ outcome: { outcome: "selected", optionId: "reject" } });
 
-		for (const allowedName of ["omp_read", "mcp_omp.read", "mcp_omp_read"]) {
+		for (const allowedName of ["omp_read", "mcp_omp.read", "mcp_omp_read", "mcp_omp2.read", "mcp_omp2_read"]) {
 			expect(
 				client.requestPermission({
 					sessionId: "s1",
