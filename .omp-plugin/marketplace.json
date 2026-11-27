@@ -1,0 +1,19 @@
+{
+	"name": "smol-omp-vibe-acp",
+	"owner": {
+		"name": "int3rrobang"
+	},
+	"metadata": {
+		"description": "Mistral Vibe (vibe-acp) provider plugin for oh-my-pi",
+		"version": "0.1.0"
+	},
+	"plugins": [
+		{
+			"name": "smol-omp-vibe-acp",
+			"description": "Mistral Vibe (vibe-acp) provider for oh-my-pi with ACP transport, loopback MCP bridge, warm-process pool, and session-derived model, effort, and cost reporting",
+			"source": "./",
+			"version": "0.1.0",
+			"category": "development"
+		}
+	]
+}

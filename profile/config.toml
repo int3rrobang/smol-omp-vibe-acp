@@ -1,0 +1,15 @@
+# omp "true provider" profile for Mistral Vibe.
+#
+# Copy this directory somewhere stable (for example ~/.vibe-profiles/omp) and
+# point VIBE_ACP_HOME at it before starting omp. See README.md in this folder.
+
+# The only active tools are the ones omp exposes over its MCP bridge
+# (server alias "omp"), so omp's tool loop, approvals, hooks, MCP servers and
+# connectors stay authoritative inside the Vibe session.
+enabled_tools = ["omp_*"]
+
+# Vibe's own managed connectors would duplicate omp's tool surface.
+enable_connectors = false
+
+# The omp bridge arrives as an ACP session MCP server.
+enable_mcp = true
