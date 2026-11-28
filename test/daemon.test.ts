@@ -22,6 +22,7 @@ const { VibeDaemonPool } = await import("../src/daemon.ts");
 interface FakeSpawn {
 	initCount: number;
 	closedSessions: string[];
+	loadSessionCalls: Array<{ sessionId: string }>;
 	killed: boolean;
 	holdPrompt?: PromiseWithResolvers<void>;
 	emitUpdate(notification: SessionNotification): void;
@@ -38,6 +39,7 @@ function createFake() {
 		const record: FakeSpawn = {
 			initCount: 0,
 			closedSessions: [],
+			loadSessionCalls: [],
 			killed: false,
 			emitUpdate: notification => options.onUpdate(notification),
 			crash: (code = 1) => {
@@ -64,6 +66,10 @@ function createFake() {
 					return { stopReason: "end_turn" as const };
 				},
 				cancel: async () => undefined,
+				loadSession: async (params: { sessionId: string }) => {
+					record.loadSessionCalls.push({ sessionId: params.sessionId });
+					return { configOptions: [] };
+				},
 				closeSession: async ({ sessionId }: { sessionId: string }) => {
 					record.closedSessions.push(sessionId);
 				},
@@ -152,6 +158,32 @@ describe("VibeDaemonPool", () => {
 		await Promise.all([pool.acquire(leaseOptions()), pool.acquire(leaseOptions())]);
 		expect(fake.spawns).toHaveLength(2);
 		await pool.shutdownAll();
+	});
+
+	it("resumes a conversation once per process so Vibe cannot leak a second event forwarder", async () => {
+		const fake = createFake();
+		const pool = new VibeDaemonPool({
+			spawnProcess: fake.spawnProcess,
+			createBridge: fake.createBridge,
+			maxLeasesPerProcess: 2,
+		});
+		const [lease1, lease2] = await Promise.all([pool.acquire(leaseOptions()), pool.acquire(leaseOptions())]);
+
+		await lease1.connection.loadSession?.({ sessionId: "conv-shared" });
+		// A second load keeps Vibe's first AcpSession forwarding the same session, so every
+		// `session/update` would reach the client twice; the process refuses instead.
+		await expect(lease2.connection.loadSession?.({ sessionId: "conv-shared" })).rejects.toThrow(/already resumed/);
+		// Another conversation in the same process is still a first load.
+		await lease2.connection.loadSession?.({ sessionId: "conv-other" });
+		expect(fake.spawns[0]!.loadSessionCalls).toEqual([{ sessionId: "conv-shared" }, { sessionId: "conv-other" }]);
+
+		await pool.shutdownAll();
+		// A new process owns fresh forwarders, so the conversation is loadable again.
+		const next = new VibeDaemonPool({ spawnProcess: fake.spawnProcess, createBridge: fake.createBridge });
+		const lease3 = await next.acquire(leaseOptions());
+		await lease3.connection.loadSession?.({ sessionId: "conv-shared" });
+		expect(fake.spawns[1]!.loadSessionCalls).toEqual([{ sessionId: "conv-shared" }]);
+		await next.shutdownAll();
 	});
 
 	it("keeps a shared process alive while other leases still use it", async () => {

@@ -29,6 +29,9 @@ export class VibeStepWriter {
 	#textIndex: number | undefined;
 	#thinkingIndex: number | undefined;
 	#thinkingBreakPending = false;
+	/** Last visible delta, so a re-delivered chunk is not appended twice. */
+	#lastTextDelta: string | undefined;
+	#lastThinkingDelta: string | undefined;
 
 	/** Start one assistant stream; subsequent methods are inert after its terminal event. */
 	constructor(model: Model<Api>, stream: AssistantMessageEventStream) {
@@ -70,6 +73,10 @@ export class VibeStepWriter {
 		}
 		const block = this.output.content[this.#textIndex];
 		if (block?.type !== "text") return;
+		// Vibe hands each chunk to every live event forwarder, so a re-delivered delta repeats the
+		// previous one verbatim; appending it would duplicate the sentence in the stored message.
+		if (delta === this.#lastTextDelta) return;
+		this.#lastTextDelta = delta;
 		block.text += delta;
 		this.#stream.push({ type: "text_delta", contentIndex: this.#textIndex, delta, partial: this.output });
 	}
@@ -98,8 +105,16 @@ export class VibeStepWriter {
 				chunk = `${block.thinking.endsWith("\n") ? "\n" : "\n\n"}${delta}`;
 			}
 		}
-		block.thinking += chunk;
-		this.#stream.push({ type: "thinking_delta", contentIndex: this.#thinkingIndex, delta: chunk, partial: this.output });
+		if (chunk !== this.#lastThinkingDelta) {
+			this.#lastThinkingDelta = chunk;
+			block.thinking += chunk;
+			this.#stream.push({
+				type: "thinking_delta",
+				contentIndex: this.#thinkingIndex,
+				delta: chunk,
+				partial: this.output,
+			});
+		}
 	}
 
 	/** Emit a host-validated bridge tool call with a complete argument object. */
@@ -196,6 +211,8 @@ export class VibeStepWriter {
 			});
 		}
 		this.#textIndex = undefined;
+		// A new block may legitimately open with the same text this one closed with.
+		this.#lastTextDelta = undefined;
 	}
 
 	#endThinking(): void {
@@ -211,5 +228,6 @@ export class VibeStepWriter {
 			});
 		}
 		this.#thinkingIndex = undefined;
+		this.#lastThinkingDelta = undefined;
 	}
 }

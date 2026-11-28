@@ -194,6 +194,8 @@ class VibeDaemon {
 	#primeBridge: VibeBridgeHandle | undefined;
 	/** Server names handed out in this process; each lease needs its own MCP source entry. */
 	#serverSeq = 1;
+	/** Conversations this process already resumed; a second load would leak an event forwarder. */
+	readonly #loadedConversations = new Set<string>();
 	#ready = false;
 	#dead = false;
 	readonly ready: Promise<void>;
@@ -401,8 +403,21 @@ class VibeDaemon {
 			...(proc.connection.loadSession
 				? {
 						loadSession: async params => {
+							// Vibe's `_create_session` installs the new `AcpSession` and spawns its
+							// event forwarder without stopping the previous one for the same id, so a
+							// repeat load leaves both forwarding every `session/update`. Its
+							// `_text_delta` then re-emits whole chunks per forwarder and a reader
+							// appends each copy — the observed doubled/tripled answers. One load per
+							// process keeps one forwarder per conversation; the caller replays the
+							// transcript instead when this refuses.
+							if (this.#loadedConversations.has(params.sessionId)) {
+								throw new Error(
+									`Mistral Vibe conversation ${params.sessionId} was already resumed in this process`,
+								);
+							}
 							const response = await proc.connection.loadSession!(params);
 							if (leaseClosed || this.#dead) throw new Error("Mistral Vibe session closed");
+							this.#loadedConversations.add(params.sessionId);
 							// The loaded conversation is this lease's to release like any other.
 							ownedSessions.add(params.sessionId);
 							return response;

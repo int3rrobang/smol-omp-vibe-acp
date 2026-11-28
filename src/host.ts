@@ -66,6 +66,7 @@ export interface VibeTimer {
 	cancel(): void;
 }
 
+
 /** Clock seam keeps lifecycle tests isolated from global timers. */
 export type VibeScheduler = (delayMs: number, callback: () => void) => VibeTimer;
 
@@ -517,6 +518,11 @@ export class VibeAcpHost {
 	 * Vibe keeps the session on disk, so a process that starts later can attach to it with the
 	 * bridge this lease owns. A failed load leaves nothing usable: the transport is dropped so the
 	 * caller replays into a fresh session rather than trusting a half-built one.
+	 *
+	 * The daemon refuses a conversation its process already loaded (see `VibeDaemon`): Vibe leaks
+	 * one event forwarder per repeat load, and every forwarder re-delivers each `session/update`,
+	 * which a reader cannot tell from a real stream. A refusal lands in the catch below, so the
+	 * caller replays into a fresh session instead.
 	 */
 	async #loadSession(conversationId: string, cwd: string, system: string, step: ActiveStep): Promise<boolean> {
 		const transport = this.#requireTransport().transport;

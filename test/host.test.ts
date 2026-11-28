@@ -971,3 +971,39 @@ describe("VibeAcpHost", () => {
 		});
 	});
 
+	describe("duplicate stream deliveries", () => {
+		it("appends a re-delivered chunk once, and keeps a later genuine repeat", async () => {
+			const clock = createManualClock();
+			const harness = createHarness();
+			const host = new VibeAcpHost({ startTransport: harness.startTransport, schedule: clock.schedule, coalesceMs: 20 });
+			const { writer } = makeWriter();
+
+			const step = host.step(TEST_MODEL, { messages: [{ role: "user", content: "hi", timestamp: 1 }], tools: TEST_TOOLS }, { cwd: "/repo" }, writer);
+			await Bun.sleep(0);
+			const opts = harness.transportOpts[0]!;
+			const sessionId = harness.connections[0]!.sessionId;
+			const chunk = (text: string) =>
+				opts.onUpdate({
+					sessionId,
+					update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+				} as SessionNotification);
+
+			// Two forwarders on one conversation deliver every chunk twice: the stored message
+			// must read as one answer, not two (observed tripled answers in a live session).
+			chunk("You're welcome");
+			chunk("You're welcome");
+			chunk(". Nothing else pending.");
+			chunk(". Nothing else pending.");
+			// Only an adjacent duplicate is a re-delivery: the same text after a different
+			// chunk is the model repeating itself and stays.
+			chunk(" You're welcome");
+
+			harness.connections[0]!.resolvePrompt("end_turn");
+			await step;
+
+			expect(writer.output.content).toEqual([
+				{ type: "text", text: "You're welcome. Nothing else pending. You're welcome" },
+			]);
+		});
+	});
+
