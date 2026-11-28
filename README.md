@@ -127,11 +127,15 @@ delivering the late result on the same ACP session to preserve the KV cache.
   output-token cap, so `maxTokens` is advisory.
 - One ACP session per omp session id (or unkeyed `conversationId`). Sessions
   run on a warm `vibe-acp` process pool: each active session owns a whole
-  process, because Vibe fingerprints an MCP source per process on its bridge URL
-  — a second bridge in the same process bumps that source's authorization
-  descriptor revision and withdraws the routes the live session already
-  discovered, so its next tool call fails `mcp_authorization_required` and every
-  call after it `mcp_unknown_route`. Finished processes are recycled after
+  process, for two reasons. Vibe keeps one MCP catalog per process, not per
+  session (`_host.py` `configure_mcp` installs "the catalog every session opened
+  from now on resolves"), so a second session would be configured from the first
+  one's tool groups and dispatch its calls into the first one's bridge. And Vibe
+  fingerprints an MCP source per process on its bridge URL — a second bridge in
+  the same process bumps that source's authorization descriptor revision and
+  withdraws the routes the live session already discovered, so its next tool call
+  fails `mcp_authorization_required` and every call after it `mcp_unknown_route`.
+  Finished processes are recycled after
   `closeSession`, pre-warmed on
   `session_start`/`agent_end`/`before_subagent_spawn`, and evicted when idle,
   so subagents, composer predictions, and title forks skip the ~6–15 s cold

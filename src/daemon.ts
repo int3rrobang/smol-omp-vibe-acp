@@ -6,15 +6,31 @@
  * therefore recycled rather than re-booted, so subagents and one-shot calls skip
  * that cost.
  *
- * A process serves several concurrent sessions, so each lease takes its own MCP
- * server *name* (`omp`, `omp2`, …) as well as its own bridge. Vibe's source
- * registry is per process and `_server_fingerprint` hashes name/transport/url:
- * two bridges under one name bump that source's authorization-descriptor revision,
- * which withdraws the routes the live session already discovered — its next call
- * fails `mcp_authorization_required` and every later call `mcp_unknown_route`
- * (observed live: a title-fork on the same process bricked a running turn).
- * Unique names keep every source its own entry, so sessions share the boot cost
- * without ever invalidating each other's tools.
+ * One process serves one live session by default. Vibe's MCP support cannot do
+ * better than that: the catalog of MCP servers is a single slot on the shared
+ * Harness host, not per session. `UnifiedHarnessSessionBackendHost.configure_mcp`
+ * stores it with the promise that it is "the MCP catalog every session opened
+ * from now on resolves" (`harness/runtimes/python/python/mistralai_vibe_local_harness/
+ * vibe/_host.py`, `self._mcp_catalog`), and `_initialize_integrations` hands that
+ * same host slot to `session.reconfigure_mcp`. ACP's per-session `mcp_servers`
+ * (`vibe/acp/agent.py` → `SessionOptions.mcp_servers` → `_session_config_overrides`
+ * in `vibe/app_server/_runtime.py`) only reach the slot when that session's start
+ * publishes its catalog through `_publish_mcp_catalog`
+ * (`vibe/app_server/_unified_harness_backend_adapter.py`), so a second session in
+ * the process initializes from the first session's catalog: it sees the first
+ * lease's tool group and its tool calls dispatch to the first lease's bridge
+ * (verified live — an `omp2` session called `mcp_omp.bash` and it ran on lease 1).
+ *
+ * Sharing is still supported for callers that opt in, and a shared process gives
+ * each lease its own MCP server *name* (`omp`, `omp2`, …) as well as its own
+ * bridge. Vibe's source registry is per process and `_server_fingerprint` hashes
+ * name/transport/url: two bridges under one name bump that source's
+ * authorization-descriptor revision, which withdraws the routes the live session
+ * already discovered — its next call fails `mcp_authorization_required` and every
+ * later call `mcp_unknown_route` (observed live: a title-fork on the same process
+ * bricked a running turn). Unique names keep every source its own entry, so no
+ * lease can invalidate another's tools even though tools still route to whichever
+ * catalog the host published first.
  */
 import { $env, $which, logger } from "@oh-my-pi/pi-utils";
 import {
@@ -31,11 +47,14 @@ import { timing } from "./timing.ts";
 const DAEMON_INIT_TIMEOUT_MS = 60_000;
 const DAEMON_IDLE_MS = 10 * 60_000;
 /**
- * Concurrent sessions per process; beyond this a second process boots instead of contending.
- * Sessions mostly wait on the model provider, so the useful ceiling is the fan-out width of a
- * turn (main lane + subagents + their title calls) rather than a CPU limit.
+ * Concurrent sessions per process. One by default: Vibe resolves MCP servers
+ * from a host-wide catalog, so a second session in the same process inherits the
+ * first one's tool groups and routes its calls to the first one's bridge (see the
+ * module comment). Boot is still paid once per process — it is just never shared
+ * by two live sessions, which is the only configuration Vibe actually supports.
+ * Raise it only for a workload that tolerates one shared tool catalog.
  */
-const DEFAULT_MAX_LEASES_PER_PROCESS = 8;
+const DEFAULT_MAX_LEASES_PER_PROCESS = 1;
 const DEFAULT_MAX_WARM_PROCESSES = 4;
 const GRACEFUL_SHUTDOWN_MS = 1_500;
 const MAX_STDERR_TAIL = 4_096;
@@ -128,8 +147,12 @@ export interface VibeDaemonPoolOptions {
 	/**
 	 * Concurrent leases one process serves before the pool boots another.
 	 *
-	 * Sharing is safe because each lease registers its MCP bridge under a distinct
-	 * server name; see {@link VibeDaemonPool}.
+	 * Defaults to 1 because Vibe's MCP catalog is host-wide: a second lease in the
+	 * process is configured from the catalog the first one published, so it sees
+	 * that lease's tool groups and dispatches into its bridge. Raising this trades
+	 * correct tool routing for fewer boots; each lease still gets a distinct MCP
+	 * server name so no lease can revoke another's routes. See
+	 * {@link VibeDaemonPool}.
 	 */
 	maxLeasesPerProcess?: number;
 	/** Ceiling for {@link VibeDaemonPool.prewarm}. */
@@ -529,7 +552,14 @@ class VibeDaemon {
 		}
 	}
 
-	/** Next unused MCP server name for this process (`omp`, then `omp2`, …). */
+	/**
+	 * Next unused MCP server name for this process (`omp`, then `omp2`, …).
+	 *
+	 * Defence in depth for a shared process: with the default one lease per process
+	 * nothing ever asks for a second name, but when `maxLeasesPerProcess` is raised
+	 * (or a priming session is already registered) a repeat of one name makes Vibe
+	 * bump that source's descriptor revision and withdraw a live session's routes.
+	 */
 	#nextServerName(): string {
 		const index = this.#serverSeq;
 		this.#serverSeq += 1;
@@ -573,11 +603,14 @@ interface PoolSlot {
 /**
  * Pool of warm `vibe-acp` processes keyed by resolved API key.
  *
- * One process serves many concurrent sessions: `vibe-acp` keeps MCP servers and
- * session config per session, so each lease gets its own bridge and its own ACP
- * session on a shared process. Boot (~6-10 s) is paid once per process instead of
- * once per session; a further session costs only `newSession` (~0.6 s in a primed
- * process). A process is only recycled once every lease using it has drained.
+ * Boot (~6-10 s) is paid once per process instead of once per session: a lease
+ * that reuses a warm process only costs `newSession` (~0.6 s in a primed process).
+ * A process serves one live session at a time by default, because Vibe's MCP
+ * catalog is host-wide (`_host.py` `configure_mcp`) and a second session would be
+ * initialized from the first one's tool catalog — see the module comment.
+ * `maxLeasesPerProcess` opts into sharing anyway; each lease then gets its own
+ * bridge *and* its own MCP server name, so no lease can withdraw another's routes.
+ * A process is only recycled once every lease using it has drained.
  */
 export class VibeDaemonPool {
 	readonly #slots = new Map<string, PoolSlot>();
